@@ -2,6 +2,9 @@ import numpy as np
 from pathlib import Path
 import argparse
 from heuristics.nearest_neighbor import NearestNeighbor
+from heuristics.nearest_insertion import NearestInsertion
+from heuristics.farthest_insertion import FarthestInsertion
+from heuristics.optimal import Optimal
 from tqdm import tqdm
 
 if __name__ == "__main__":
@@ -17,11 +20,13 @@ if __name__ == "__main__":
 
     for name, alg in {
         "nearest_neighbor": NearestNeighbor,
+        "nearest_insertion": NearestInsertion,
+        "farthest_insertion": FarthestInsertion,
+        # "optimal": Optimal
     }.items():
         N = instances.shape[0]
         n = instances.shape[1]
         algorithm = alg(n)
-        name_of_alg = algorithm.name()
 
         with (output_dir / f"{name}_n={n}_N={N}.txt").open("w", encoding="utf-8") as output_file:
             for i in tqdm(range(N)):

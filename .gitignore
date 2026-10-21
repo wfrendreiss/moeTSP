@@ -2,6 +2,7 @@
 data/instances
 data/models
 data/outputs
+dt_runs/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

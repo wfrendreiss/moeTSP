@@ -286,7 +286,7 @@ def train(args):
 
         for batch in train_dataloader:
             batch = [d.to(device) for d in batch]
-            with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+            with torch.autocast(device_type="mps", dtype=torch.bfloat16):
                 # forward pass & calc loss
                 loss_dic = calc_loss(
                     model,
@@ -320,7 +320,7 @@ def train(args):
         }
         for batch in val_dataloader:
             batch = [d.to(device) for d in batch]
-            with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+            with torch.autocast(device_type="mps", dtype=torch.bfloat16):
                 # forward pass & calc loss
                 loss_dic = calc_loss(
                     model,
