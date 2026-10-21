@@ -1,9 +1,12 @@
 import numpy as np
-from heuristic import HeuristicForTSP
+from .heuristic import HeuristicForTSP
 
 class NearestNeighbor(HeuristicForTSP):
-    def __init__(self, n, locs):
-        super().__init__(n, locs)
+    def __init__(self, n):
+        super().__init__(n)
+
+    def name(self):
+        return "Nearest Neighbor"
 
     def build_tour(self):
         """
