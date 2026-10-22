@@ -51,7 +51,7 @@ def parse():
     parser.add_argument("--num_epochs", type=int, default=2000)
     parser.add_argument("--save_iters", type=int, default=1)
     # other settings
-    parser.add_argument("--device", type=str, default="cuda")
+    parser.add_argument("--device", type=str, default="mps")
     parser.add_argument("--seed", type=int, default=0)
 
     args = parser.parse_args()
@@ -285,7 +285,7 @@ def train(args):
         else torch.float16 # 16 or 32? 
     )
     scaler = torch.amp.GradScaler(
-        "cuda", enabled=amp_enabled and amp_dtype == torch.float16
+        "mps", enabled=amp_enabled and amp_dtype == torch.float16
     )
 
     # output settings
