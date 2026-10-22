@@ -370,7 +370,7 @@ def train(args):
                     val_losses[key].append(loss_dic[key].detach().cpu().item())
         # merge val losses
         mean_val_loss = {
-            k: np.mean(v, weights = val_batch_sizes) for k, v in val_losses.items()
+            k: np.average(v, weights = val_batch_sizes) for k, v in val_losses.items()
         }
         # time elapsed
         time_elapsed = str(datetime.now().replace(microsecond=0) - start_time)
