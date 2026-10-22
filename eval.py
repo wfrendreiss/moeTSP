@@ -62,6 +62,10 @@ def load_model(model_class, chk_pt_dir, chk_pt_name, dataset, device, params):
         n_heads=params["n_heads"],
         n_enc_layer=params["n_enc_layer"],
         drop_p=params["dropout_p"],
+        moe_mode=params.get("moe_mode", "none"),
+        num_experts=params.get("num_experts", 1),
+        top_k=params.get("top_k", 1),
+        expert_hidden_dim=params.get("expert_hidden_dim", None),
     ).to(device)
     model.load_state_dict(ckpt)
     model.eval()
