@@ -4,6 +4,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from MoE_transformer.MoE_topk.moe import TopKMoE
+
 
 class MaskedCausalAttention(nn.Module):
     def __init__(self, h_dim, max_T, n_heads, drop_p, att_mask=None, num_inputs=3):
@@ -75,28 +77,43 @@ class MaskedCausalAttention(nn.Module):
 
 
 class Block(nn.Module):
-    def __init__(self, h_dim, max_T, n_heads, drop_p, att_mask=None, num_inputs=3):
+    # Updated to include MoE arguments
+    def __init__(self, h_dim, max_T, n_heads, drop_p, att_mask=None, num_inputs=3, use_moe=False, num_experts=2, top_k=1, expert_hidden_dim=None):
         super().__init__()
         self.num_inputs = num_inputs
+        self.use_moe = use_moe
         self.attention = MaskedCausalAttention(
             h_dim, max_T, n_heads, drop_p, att_mask=att_mask, num_inputs=num_inputs
         )
-        self.mlp = nn.Sequential(
-            nn.Linear(h_dim, 3 * h_dim),
-            nn.GELU(),
-            nn.Linear(3 * h_dim, h_dim),
-            nn.Dropout(drop_p),
-        )
+        # Updated to fit the moe stuff here
+        if use_moe:
+            self.mlp = TopKMoE(
+                h_dim, drop_p, num_experts, top_k, expert_hidden_dim
+            )
+        else:
+            self.mlp = nn.Sequential(
+                nn.Linear(h_dim, 3 * h_dim),
+                nn.GELU(),
+                nn.Linear(3 * h_dim, h_dim),
+                nn.Dropout(drop_p),
+            )
         self.ln1 = nn.LayerNorm(h_dim)
         self.ln2 = nn.LayerNorm(h_dim)
 
-    def forward(self, x):
+    def forward(self, x, return_aux_loss=False):
         # Attention -> LayerNorm -> MLP -> LayerNorm
         x = x + self.attention(x)  # residual
         x = self.ln1(x)
-        x = x + self.mlp(x)  # residual
+        # Updated for Moe
+        if self.use_moe:
+            mlp_output, auxiliary_loss = self.mlp(x)
+        else:
+            mlp_output = self.mlp(x)
+            auxiliary_loss = x.new_zeros((), dtype = torch.float32)
+        x = x + mlp_output  # residual
         x = self.ln2(x)
-        return x
+        # Updated the return to include the auxiliary loss if using MoE
+        return (x, auxiliary_loss) if return_aux_loss else x
 
 
 class GraphAttentionLayer(nn.Module):
@@ -140,12 +157,23 @@ class DecisionTransformer(nn.Module):
         drop_p,
         max_timestep=4096,
         num_inputs=3,
+        # Add the moe arguments to the DecisionTransformer constructor
+        moe_mode="none",
+        num_experts=2,
+        top_k=1,
+        expert_hidden_dim=None,
     ):
         super().__init__()
+        # Validate the moe_mode argument
+        if moe_mode not in ["none", "last", "all"]:
+            raise ValueError("moe_mode must be one of 'none', 'last', or 'all'.")
+        if n_blocks < 1:
+            raise ValueError("n_blocks must be at least 1.")
 
         self.node_dim = node_dim
         self.h_dim = h_dim
         self.num_inputs = num_inputs
+        self.moe_mode = moe_mode # Added to store the moe_mode for later use
 
         ### transformer blocks
         input_seq_len = num_inputs * context_len
@@ -156,10 +184,19 @@ class DecisionTransformer(nn.Module):
                 n_heads,
                 drop_p,
                 num_inputs=num_inputs,
+                # Select which blocks use MoE based on the moe_mode argument
+                # and pass their expert settings to the Block constructor
+                use_moe = (
+                    moe_mode == "all" 
+                    or (moe_mode == "last" and i == n_blocks - 1)
+                ),
+                num_experts = num_experts,
+                top_k = top_k,
+                expert_hidden_dim = expert_hidden_dim,
             )
-            for _ in range(n_blocks)
+            for i in range(n_blocks)
         ]
-        self.transformer = nn.Sequential(*blocks)
+        self.transformer = nn.ModuleList(blocks) # Store the blocks in a ModuleList to ensure they are registered as submodules
 
         ### projection heads (project to embedding)
         self.embed_ln = nn.LayerNorm(h_dim)
@@ -188,7 +225,8 @@ class DecisionTransformer(nn.Module):
         )
 
     def forward(
-        self, timesteps, states, actions, returns_to_go, nodefeatures, selected_masks
+        self, timesteps, states, actions, returns_to_go, nodefeatures, selected_masks, 
+        return_aux_loss = False # Added to allow returning auxiliary loss from MoE blocks
     ):
 
         B, T, _ = states.shape
@@ -223,8 +261,19 @@ class DecisionTransformer(nn.Module):
 
         h = self.embed_ln(h)
 
-        # transformer and prediction
-        h = self.transformer(h)
+        # transformer and prediction, we explicitly run the decoder blocks 
+        # and average their auxiliary losses if using MoE
+        auxiliary_losses = []
+        for block in self.transformer:
+            h, block_auxiliary_loss = block(h, return_aux_loss=True)
+            if block.use_moe:
+                auxiliary_losses.append(block_auxiliary_loss)
+        # Averaging over MoE blocks so that the same loss weight works for last and all MoE blocks
+        moe_auxiliary_loss = (
+            torch.stack(auxiliary_losses).mean() 
+            if auxiliary_losses 
+            else h.new_zeros((), dtype=torch.float32)
+        )
 
         h = h.reshape(B, T, self.num_inputs, self.h_dim).permute(0, 2, 1, 3)
 
@@ -242,8 +291,8 @@ class DecisionTransformer(nn.Module):
             ~selected_masks, float("-inf")
         )
         action_preds = action_masked_pointers
-
-        return (
-            action_preds,
-            return_preds,
-        )
+        
+        if return_aux_loss:
+            return action_preds, return_preds, moe_auxiliary_loss
+        # Preserve the original inference interface
+        return action_preds, return_preds
