@@ -38,6 +38,7 @@ def parse():
     parser.add_argument("--moe_mode", choices = ["none", "last", "all"], default="none")
     parser.add_argument("--num_experts", type=int, default=2)
     parser.add_argument("--top_k", type=int, default=1)
+    # parser.add_argument("--routing_weight", type=float, default=0.1)
     parser.add_argument("--expert_hidden_dim", type=int, default=None) # Note, using None lets the default adapt automatically when changing h_dim.
     parser.add_argument("--moe_aux_weight", type = float, default = 0.0)
     # training hyperparameters
@@ -98,7 +99,6 @@ def expectile_loss(diff, expectile):
     weight = torch.where(diff > 0, expectile, (1 - expectile))
     return weight * (diff**2)
 
-
 def calc_loss(
     model,
     batch,
@@ -136,6 +136,7 @@ def calc_loss(
         timesteps, states, actions, returns_to_go, nodefeatures, selected_masks, 
         return_aux_loss = True, 
     )
+
     # action loss
     action_loss = cross_entropy_pointer(action_preds, action_labels)
     # return expectile loss
