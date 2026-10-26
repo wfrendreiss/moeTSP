@@ -54,7 +54,7 @@ class HeuristicForTSP:
         c_i_k_j = self.norm(i, k) + self.norm(k, j) - self.norm(i, j)
         if c_i_k_j < minval:
             minval = c_i_k_j
-            k_spot = -1
+            k_spot = len(tour)
 
         tour.insert(k_spot, k)
         return tour
