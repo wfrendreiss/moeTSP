@@ -12,6 +12,7 @@ from rl4co.utils.ops import gather_by_index
 from schedulefree import AdamWScheduleFree
 from torch.utils.data import DataLoader
 
+from MoE_transformer.MoE_topk.moe import TopKMoE
 from decision_transformer.envs import TSPEnvInit as TSPEnv
 from decision_transformer.envs import TSPTrajectoryDataset
 from decision_transformer.model import DecisionTransformer as DTModel
@@ -272,6 +273,20 @@ def train(args):
     # Note: start with eager execusion for both baseline and MoE. THis reference MoE
     # uses data-dependent dispatch; compiling it can cause graph breaks.
 
+    # Record usage separately for each MoE layer; dense models have no entries.
+    moe_layers = [
+        (name, layer)
+        for name, layer in model.named_modules()
+        if isinstance(layer, TopKMoE)
+    ]
+    expert_usage_csv_path = os.path.join(log_dir, "expert_usage.csv")
+    if moe_layers:
+        logging(
+            expert_usage_csv_path,
+            ["epoch", "layer", "expert", "selection_count", "usage_percent"],
+        )
+        print(f"expert usage CSV: {expert_usage_csv_path}")
+    
     # initialize optimizer and scaler
     optimizer = AdamWScheduleFree(
         model.parameters(), warmup_steps=warmup_steps, lr=lr, weight_decay=wt_decay
@@ -320,6 +335,9 @@ def train(args):
         train_losses = { key: [] for key in loss_keys}
         model.train()
         optimizer.train()
+        # Each epoch starts with fresh totals for every expert in every layer.
+        for _, layer in moe_layers:
+            layer.usage_counts.zero_()
 
         for batch in train_dataloader:
             batch = [d.to(device) for d in batch]
@@ -345,6 +363,24 @@ def train(args):
                 for key in loss_keys:
                     train_losses[key].append(loss_dic[key].detach().cpu().item())
 
+        # Sum actual selections across batches before calculating percentages.
+        for layer_name, layer in moe_layers:
+            counts = layer.usage_counts.detach().cpu().tolist()
+            total_selections = sum(counts)
+            if total_selections == 0:
+                continue
+            usage_summary = []
+            for expert_id, count in enumerate(counts):
+                percentage = 100.0 * count / total_selections
+                usage_summary.append(f"expert {expert_id}: {percentage:.2f}%")
+                logging(
+                    expert_usage_csv_path,
+                    [epoch, layer_name, expert_id, count, percentage],
+                )
+            print(
+                f"Epoch {epoch} | {layer_name} | " + ", ".join(usage_summary)
+            )
+        
         # merge train losses
         mean_train_loss = {k: np.mean(v) for k, v in train_losses.items()}
         # validation

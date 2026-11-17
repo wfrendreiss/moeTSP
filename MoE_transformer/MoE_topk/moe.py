@@ -27,6 +27,12 @@ class TopKMoE(nn.Module):
 
         self.num_experts = num_experts
         self.top_k = top_k
+        # Count training selections for each expert to encourage balanced usage.
+        self.register_buffer(
+            "usage_counts", 
+            torch.zeros(num_experts, dtype=torch.long), 
+            persistent = False
+        )
         # Set up router and experts. 
         # The router is a linear layer that outputs logits for each expert.
         self.router = nn.Linear(h_dim, num_experts, bias=False)
@@ -76,6 +82,8 @@ class TopKMoE(nn.Module):
             expert_ids.reshape(-1), minlength=self.num_experts
         ).float() # Flattens the selected indices into one list. 
         # minlength ensures the result has an entry for every network, including unused ones.
+        if self.training:
+            self.usage_counts.add_(counts.detach().long())
         fractions = counts / expert_ids.numel()
         mean_probabilities = probabilities.mean(dim=0)
         auxiliary_loss = self.num_experts * (fractions * mean_probabilities).sum()
