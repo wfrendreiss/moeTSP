@@ -27,7 +27,8 @@ def eval_parse():
     parser.add_argument("--chk_pt_name", type=str, nargs="+")
     parser.add_argument("--save_dir", type=str, default=None)
     parser.add_argument("--eval_optimal_gap", action="store_true")
-    parser.add_argument("--optimal_dataset", type=str, default=None)
+    parser.add_argument("--optimal_dataset", type=str, nargs="+", default=None,
+                        help="One or more reference tour files for the same test instances")
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--render_num", type=int, default=None)
     parser.add_argument("--device", type=str, default="cuda")
@@ -291,7 +292,7 @@ def render(result, env, dataset, result_dir, render_num=None):
 
 
 def run(input_args):
-    ndigits = 2
+    ndigits = 8
     # load args
     test_dataset_path = input_args.test_dataset
     test_batch_size = input_args.test_batch_size
@@ -309,9 +310,11 @@ def run(input_args):
         assert (
             input_args.optimal_dataset is not None
         ), "optimal_dataset must be specified when eval_optimal_gap is set"
-        optimal_dataset_path = input_args.optimal_dataset
+        reference_paths = input_args.optimal_dataset
+        if isinstance(reference_paths, str):
+            reference_paths = [reference_paths]
     else:
-        optimal_dataset_path = None
+        reference_paths = []
     device = torch.device(input_args.device)
     args = OmegaConf.load(os.path.join(model_dir, "config.yaml"))
 
@@ -319,14 +322,7 @@ def run(input_args):
     env = TSPEnv(initial_node=0).to(device)
     test_dataset = TSPTrajectoryDataset(env, test_dataset_path)
 
-    model_results = {
-        "name": [],
-        "cost_mean": [],
-        "cost_std": [],
-        "gap_mean": [],
-        "gap_std": [],
-        "elapsed_time": [],
-    }
+    model_results = []
     for eval_chk_pt_name in input_args.chk_pt_name:
         # load model
         model_name = os.path.splitext(eval_chk_pt_name)[0]
@@ -342,39 +338,77 @@ def run(input_args):
             batch_size=test_batch_size,
             target_return=fixed_rtg,
         )
-        pred_costs = res["reward"] * -1.0
+        pred_costs = -res["reward"].double()
         pred_costs_mean = round(pred_costs.mean().item(), ndigits)
-        pred_costs_std = round(pred_costs.std().item(), ndigits)
+        pred_costs_std = round(pred_costs.std(unbiased=False).item(), ndigits)
         elapsed_time = res["elapsed_time"]
-        model_results["name"].append(model_name)
-        model_results["cost_mean"].append(pred_costs_mean)
-        model_results["cost_std"].append(pred_costs_std)
-        model_results["elapsed_time"].append(elapsed_time)
+        base_result = {
+            "name": model_name,
+            "cost_mean": pred_costs_mean,
+            "cost_std": pred_costs_std,
+            "elapsed_time": elapsed_time,
+        }
         print(
-            "model: %s\n\telapsed time:\t%s\n\tcost:\t%s +- %s"
-            % (model_name, elapsed_time, pred_costs_mean, pred_costs_std)
+            "Model: %s\n  Length: %.8f +/- %.8f (population std)\n  Evaluation time: %s"
+            % (model_name, pred_costs_mean, pred_costs_std, elapsed_time)
         )
 
-        # eval optimality gap
-        if input_args.eval_optimal_gap:
+        # Reuse this checkpoint's predictions for every reference.
+        if not reference_paths:
+            model_results.append(base_result)
+        for optimal_dataset_path in reference_paths:
             optimal_dataset = (
-                None
-                if optimal_dataset_path is None
+                test_dataset if os.path.abspath(optimal_dataset_path) == os.path.abspath(test_dataset_path)
                 else TSPTrajectoryDataset(env, optimal_dataset_path)
             )
-            pred_costs = res["reward"] * -1.0
-            optimal_costs = (
-                torch.stack(
-                    [traj["returns_to_go"][0] for traj in optimal_dataset.trajectories]
-                )
-                * -1.0
+            if len(optimal_dataset) != len(test_dataset):
+                raise ValueError(f"Reference instance count differs: {optimal_dataset_path}")
+            for index, (test, reference) in enumerate(zip(
+                test_dataset.trajectories, optimal_dataset.trajectories
+            )):
+                if not torch.equal(test["locs"], reference["locs"]):
+                    raise ValueError(
+                        f"Reference coordinates differ at instance {index}: {optimal_dataset_path}"
+                    )
+            optimal_costs = -torch.stack([
+                traj["returns_to_go"][0] for traj in optimal_dataset.trajectories
+            ]).double()
+            reference_cost_mean = round(optimal_costs.mean().item(), ndigits)
+            reference_cost_std = round(optimal_costs.std(unbiased=False).item(), ndigits)
+            print(
+                "Reference: %s\n  Length: %.8f +/- %.8f (population std)"
+                % (optimal_dataset_path, reference_cost_mean, reference_cost_std)
             )
+            tolerance = 1e-6
+            difference = pred_costs - optimal_costs
+            model_wins = difference < -tolerance
+            reference_wins = difference > tolerance
+            ties = ~(model_wins | reference_wins)
+            print(f"Instances: {len(difference)}; tie tolerance: {tolerance:g}")
+            for label, mask in (
+                ("Model wins", model_wins), ("Ties", ties),
+                ("Reference wins", reference_wins),
+            ):
+                print(f"{label}: {mask.sum().item()} ({100 * mask.double().mean().item():.4f}%)")
+            print(f"Mean length difference (model - reference): {difference.mean().item():.8f}")
+            print("Negative favors model; positive favors reference.")
             optimal_gap = (pred_costs - optimal_costs) / optimal_costs * 100.0
             optimal_gap_mean = round(optimal_gap.mean().item(), ndigits)
-            optimal_gap_std = round(optimal_gap.std().item(), ndigits)
-            model_results["gap_mean"].append(optimal_gap_mean)
-            model_results["gap_std"].append(optimal_gap_std)
-            print("\toptimality gap:\t%s +- %s" % (optimal_gap_mean, optimal_gap_std))
+            optimal_gap_std = round(optimal_gap.std(unbiased=False).item(), ndigits)
+            model_results.append({
+                **base_result,
+                "reference": optimal_dataset_path,
+                "reference_cost_mean": reference_cost_mean,
+                "reference_cost_std": reference_cost_std,
+                "gap_mean": optimal_gap_mean,
+                "gap_std": optimal_gap_std,
+                "model_wins": model_wins.sum().item(),
+                "ties": ties.sum().item(),
+                "reference_wins": reference_wins.sum().item(),
+                "mean_length_difference": difference.mean().item(),
+            })
+            print("Gap relative to reference (%%): %.8f +/- %.8f (population std)"
+                  % (optimal_gap_mean, optimal_gap_std))
 
         # save
         result_dir = os.path.join(save_dir, "result_{}".format(model_name))
@@ -383,7 +417,7 @@ def run(input_args):
         if input_args.render:
             render(res, env, test_dataset, result_dir, input_args.render_num)
 
-    model_results = pd.DataFrame.from_dict(model_results)
+    model_results = pd.DataFrame(model_results)
     model_results.to_csv(os.path.join(save_dir, "model_results.csv"), index=False)
 
 

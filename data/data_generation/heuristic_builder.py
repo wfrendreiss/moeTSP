@@ -24,7 +24,7 @@ if __name__ == "__main__":
         "nearest_neighbor": NearestNeighbor,
         "nearest_insertion": NearestInsertion,
         "farthest_insertion": FarthestInsertion,
-        # "optimal": Optimal
+        "optimal": Optimal
     }
     algorithms = {name: alg(n) for name, alg in algorithms.items()}
 
@@ -47,7 +47,7 @@ if __name__ == "__main__":
                 tour_length = np.linalg.norm(
                     ordered_locs - np.roll(ordered_locs, -1, axis=0), axis=1
                 ).sum()
-                if tour_length < best_length:
+                if (tour_length < best_length) and (name != "Optimal"): # do not want to train on the MILP optimal!
                     best_length = tour_length
                     best_string = mystring
             output_files["best_heuristic"].write(best_string.rstrip() + "\n")

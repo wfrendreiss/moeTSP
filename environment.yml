@@ -11,3 +11,4 @@ dependencies:
 - pip:
   - rl4co==0.5.1
   - schedulefree==1.4.1
+  - gurobipy==13.0.3
